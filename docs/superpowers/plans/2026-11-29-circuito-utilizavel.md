@@ -1,0 +1,24 @@
+# P0.2 — estudar a próxima tarefa em circuito persistente
+
+Execução autorizada: usuário precisa estudar hoje. Reutilizar autenticação, catálogo, tópicos/fontes, timer e transações. Não esperar classificação massiva, nem alegar currículo oficial por ordenação de arquivos. Sem deploy/DDL remoto pelo agente.
+
+1. `domain/study-loop.ts`, testes: circuito ponderado determinístico com ao menos uma posição por disciplina elegível, versão/volta/posição/foco realizado persistidos; uma cabeça pedagógica por disciplina. Sem dependência de calendário. Duração de sessão distinta do bloco Pomodoro. Questão/revisão da trilha mantém atividade original.
+2. Migração009 e testes PostgreSQL: estado por usuário e vínculo com sessões; início chama timer existente na mesma transação; finalização idempotente confirma foco na posição e avança somente quando o tempo da sessão for cumprido. Parcial retém posição/tempo restante, nenhuma leitura avança. RLS/FKs compostas, ordem de locks perfil→circuito. RPC legada permanece para intervenção manual; sessões manuais não avançam circuito sem vínculo.
+3. `server/study-loop.ts`, planner/actions/start-next-session: ler estado, projetar circuito novo apenas se ausente/início da volta; aplicar mudanças preferencialmente na próxima volta. Próxima fonte respeita ordem dentro da disciplina, cursor parcial e disponibilidade. Arquivo indisponível não inventa atividade.
+4. `components/daily-plan`, Roteiro e Estudar: mesma próxima tarefa, botão único, objetivo/instrução/fonte, sequência curta por disciplina expansível; tirar calendário da apresentação principal. Tempo diário limita execução sem apagar próximo item. Informar claramente fallback inferido e necessidade de reprocessar trilha antiga. Não fingir que amostra de IA criou currículo completo.
+5. Reanálise de documentos antigos no fluxo de preparação por analyzed_at uma vez por pedido; preservar IDs/progresso e PDFs compartilhados entre tarefas independentes. Nova migração ajusta elegibilidade do timer para tarefa de trilha.
+6. Lint/typecheck/test/build/smoke e revisão independente; atualizar roadmap com limites. Usuário aplica009, reprocessa pelo fluxo autenticado quando necessário e começa em /estudo. Questões externas/revisões básicas são a próxima etapa vertical, não botões fictícios.
+
+Arquivos principais afetados: novo domínio/servidor de circuito, migração009 e testeSQL, planner/study-engine, estudo/actions/page, start-next-session/study-session/daily-plan, roteiro/page, drive organization/preparation e docs. Revisão: dia perdido/mesmo material em duas tarefas, parcial30/60, reenvio e aba antiga, fonte de outra conta, sessão manual, transição de volta e ausência de009.
+
+## Execução e revisão
+
+- Núcleo implementado preservando timer004, assinatura pública e histórico. A definição do timer foi versionada em009 para permitir tarefas distintas da mesma fonte; não alterar004 já aplicada. `_core` não é executável diretamente por authenticated/anon.
+- Revisão independente concluída. Fix pass: mínimos legais de timer para resíduo curto sem crédito à próxima matéria; matéria desativada em outra posição não bloqueia atual; cursor manual não altera sequência; sync de configuração no início não usado da volta antes de mostrar/pular; prefixo de documento parcial e barreira de numeração duplicada. Testes de resíduos, sequência, parcial e sincronização falharam antes e passaram depois.
+- Ruling: resíduo abaixo do mínimo do timer gera bloco mínimo1min teoria/5min prática; todo foco real é registrado, crédito de posição é limitado ao restante, excedente não vai à próxima matéria. Custo: último bloco pode ultrapassar a duração estimada da posição; explicado no README.
+- Ruling: sincronizar configuração derivada somente no início não utilizado de volta, com versão esperada e sem sessão ativa. Não avança posição/foco. Custo: criar/configurar circuito pode acontecer ao abrir a página; evita apresentar uma lista e executar outra.
+- Ruling: limite50 matérias explícito, sem descartar silenciosamente. Acima disso, estudo manual permanece disponível. Custo: circuito automático exige reduzir matérias elegíveis; não esperado no INSS atual.
+- Ruling: instrução/assunto nominal ajuda a escolher curso antes da cobertura; não afirmar equivalência semântica integral. Fonte/limite continuam visíveis. Custo: casos sem evidência suficiente ainda exigem exceção/fallback.
+- P0.3 e currículo completo por IA permanecem separados. Sem migração remota/deploy nem alegação de validação visual autenticada.
+
+Validação final: 197 testes passaram, lint/typecheck/build verdes; smoke dev/produção passou. Acrescentado ajuste rápido de tempo total de hoje (semana/circuito preservados), testado por data/fuso do perfil e campo vazio≠descanso. Todos os botões têm ações reais. Migração009 e reprocessamento autenticado/primeira sessão real ainda dependem do usuário; não afirmar QA visual, método oficial integral ou P0 completo.

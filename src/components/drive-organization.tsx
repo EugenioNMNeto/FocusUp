@@ -1,0 +1,85 @@
+"use client";
+import { useActionState, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { organizeCatalog, trailFamily, trailDocumentLabel, lessonNumber, type OrganizationChoices, type TrailDocument } from "@/domain/drive-organization";
+import type { OrganizationData } from "@/server/drive/organization";
+import { analyzeTrail, organizeDrive } from "@/app/(app)/drive/actions";
+import { Button } from "./ui/button";
+import { SaveButton } from "./setup-fields";
+
+const analysisError = (code: string | null) => code === "no_tasks" ? "Sem tarefas reconhecidas; conferir documento." : code === "inaccessible" ? "Leitura não permitida pelo Google." : code === "needs_reconnect" ? "Reconecte o Google para permitir leitura." : code === "partial" ? "Documento parcial: conferir tarefas." : code ? "Não foi possível ler. Tente novamente ou confira o formato/tamanho." : null;
+const kindLabels = { regular: "Curso regular (identificado pelo caminho)", base: "Introdutório", revisao: "Revisão / Passo", simulado: "Simulados", mentoria: "Mentoria", trilha: "Trilha", outro: "Outro" };
+export function DriveOrganization({ data }: { data: Extract<OrganizationData, { ready: true }> }) {
+  const router = useRouter();
+  const [documents, setDocuments] = useState<TrailDocument[]>(data.documents);
+  const [choices, setChoices] = useState<OrganizationChoices>(() => ({ courses: {}, mode: data.files.some((f) => /trilha/i.test(`${f.folder_path}/${f.title}`)) ? "trail" : "course" }));
+  const proposal = useMemo(() => organizeCatalog(data.files, documents, choices), [data.files, documents, choices]);
+  const [state, action, saving] = useActionState(organizeDrive, {});
+  const [reading, setReading] = useState(false), [message, setMessage] = useState("");
+  const stop = useRef(false), busy = useRef(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  async function readDocuments(retry: boolean) {
+    if (busy.current) return;
+    busy.current = true; stop.current = false; setReading(true); setMessage("");
+    const candidates = proposal.trailDocuments.filter((f) => trailFamily(f) === proposal.trailFolder && (retry ? documents.some((d) => d.drive_file_id === f.drive_file_id && d.error) : proposal.pendingDocuments.some((d) => d.drive_file_id === f.drive_file_id))).slice(0, 50);
+    try {
+      for (const [index, file] of candidates.entries()) {
+        if (stop.current) break;
+        setMessage(`Lendo ${index + 1}/${candidates.length}: ${trailDocumentLabel(file)}`);
+        const response = await analyzeTrail(file.drive_file_id, data.connectionId, data.runId);
+        if (response.error || !response.result) { setMessage(response.error ?? "Não foi possível confirmar a análise. Tente retomar."); break; }
+        const result = response.result;
+        setDocuments((previous) => [...previous.filter((d) => d.drive_file_id !== file.drive_file_id), { ...file, steps: result.steps, error: result.error }]);
+        if (result.error === "quota" || result.error === "needs_reconnect") { setMessage(analysisError(result.error) ?? "Limite temporário do Google. Retome mais tarde."); break; }
+        if (index === candidates.length - 1) setMessage("Análise deste lote salva. Confira a sequência e as pendências abaixo.");
+      }
+    } catch { setMessage("A resposta não chegou. As análises já confirmadas estão salvas; recarregue e retome."); }
+    finally { busy.current = false; setReading(false); router.refresh(); }
+  }
+  const subjects = [...new Set(proposal.courses.filter((c) => ["regular", "base"].includes(c.kind)).map((c) => c.subject))];
+  const shownDocs = proposal.trailDocuments.filter((f) => trailFamily(f) === proposal.trailFolder);
+  const resolutionOptions = proposal.selected.flatMap((course) => {
+    const groups = new Map<string, { label: string; ids: string[] }>();
+    for (const file of course.files) {
+      const lesson = lessonNumber(file), key = lesson === null ? file.drive_file_id : `lesson:${lesson}`;
+      const group = groups.get(key) ?? { label: `${course.subject} · ${lesson === null ? file.title : `Aula ${lesson}`} · ${course.path}`, ids: [] };
+      group.ids.push(file.drive_file_id); groups.set(key, group);
+    }
+    return [...groups.values()];
+  });
+  const canApply = data.complete && !!proposal.topics.length && !proposal.choicesRequired.length && (proposal.mode === "course" || (!!proposal.trailFolder && !proposal.pendingDocuments.length));
+  return <section className="mt-8 space-y-6 rounded-2xl border border-primary/25 bg-card p-5 sm:p-7" aria-labelledby="organization-title">
+    <div><p className="text-sm font-semibold text-primary">ORGANIZAÇÃO AUTOMÁTICA</p><h2 id="organization-title" className="mt-2 text-2xl font-semibold">Da pasta geral ao seu próximo estudo</h2><p className="mt-3 leading-relaxed text-muted-foreground">O FocusUp separa as matérias e identifica cursos pelos nomes completos. Escolha apenas quando houver cursos concorrentes. A leitura da trilha associa suas tarefas às aulas reais; arquivos e vídeos continuam no Drive original.</p></div>
+    {!data.complete && <p role="status" className="rounded-xl bg-amber-50 p-4 text-sm text-amber-950">Conclua a catalogação acima para organizar toda a pasta. A estrutura abaixo ainda pode estar incompleta.</p>}
+    <p className="text-sm text-muted-foreground">{data.files.length} arquivos catalogados · {subjects.length} disciplinas identificadas · {proposal.courses.length} cursos/grupos · {proposal.unclassified.length} arquivos sem disciplina identificável.</p>
+    <form action={action} aria-busy={saving} className="space-y-6">
+      <input type="hidden" name="choices" value={JSON.stringify({ ...choices, trailFolder: proposal.trailFolder })} />
+      <fieldset disabled={saving || reading} className="space-y-5">
+        <legend className="mb-4 text-lg font-semibold">Cursos principais por matéria</legend>
+        {!subjects.length && <p role="status">Nenhuma disciplina foi identificada ainda. Aguarde o catálogo ou confira os nomes nas pendências.</p>}
+        {subjects.map((subject) => {
+          const courses = proposal.courses.filter((c) => c.subject === subject && ["regular", "base"].includes(c.kind));
+          const selected = proposal.selected.find((c) => c.subject === subject);
+          return <div key={subject} className="space-y-2"><label className="block text-sm font-semibold" htmlFor={`course-${subject}`}>{subject}{proposal.choicesRequired.includes(subject) ? " · escolha necessária" : " · identificado automaticamente"}</label><select id={`course-${subject}`} className="min-h-12 w-full rounded-xl border border-border bg-background p-3 text-sm" value={selected?.key ?? ""} onChange={(event) => setChoices((previous) => ({ ...previous, courses: { ...previous.courses, [subject]: event.target.value } }))}><option value="">Escolha um curso principal</option>{courses.map((c) => <option key={c.key} value={c.key}>{c.path} · {c.files.length} arquivos</option>)}</select>{selected && <p className="break-words text-sm leading-relaxed text-muted-foreground">Caminho completo: {selected.path}</p>}</div>;
+        })}
+        <div className="space-y-2"><label htmlFor="organization-mode" className="block text-sm font-semibold">Sequência de estudo</label><select id="organization-mode" value={proposal.mode} onChange={(event) => setChoices((previous) => ({ ...previous, mode: event.target.value as "course" | "trail" }))} className="min-h-12 w-full rounded-xl border border-border bg-background p-3"><option value="trail">Seguir as tarefas da Trilha Estratégica</option><option value="course">Seguir ordem dos cursos (inferida pelos nomes)</option></select></div>
+        {proposal.mode === "course" && <p role="status" className="rounded-xl bg-muted p-4 text-sm">Esta opção organiza aulas e partes pela numeração dos nomes. Ela não representa uma sequência extraída da Trilha Estratégica.</p>}
+        {proposal.mode === "trail" && <div className="space-y-3"><label htmlFor="trail-folder" className="block text-sm font-semibold">Trilha de referência</label><select id="trail-folder" value={proposal.trailFolder ?? ""} onChange={(event) => setChoices((previous) => ({ ...previous, trailFolder: event.target.value || null }))} className="min-h-12 w-full rounded-xl border border-border bg-background p-3"><option value="">Selecione a pasta da trilha</option>{proposal.folders.map((folder) => <option key={folder} value={folder}>{folder}</option>)}</select>{proposal.trailFolder && <p className="break-words text-sm text-muted-foreground">{proposal.trailFolder}</p>}{!proposal.folders.length && <p role="status" className="text-sm">Nenhum PDF, Google Docs ou TXT identificado como trilha. Confira se a catalogação terminou; a ordem dos cursos permanece disponível como alternativa explícita.</p>}</div>}
+      </fieldset>
+      {proposal.mode === "trail" && <div className="space-y-4 rounded-xl border border-border p-4">
+        <h3 className="font-semibold">Leitura das instruções</h3>
+        <p className="text-sm text-muted-foreground">PDF textual, Google Docs ou TXT. Sem OCR. Limites por documento: 10 MiB, 100 páginas e 200 tarefas. Documentos bloqueados ou sem tarefas ficam pendentes.</p>
+        {!data.canReadDocuments ? <p role="alert" className="text-sm">Sua autorização anterior permite apenas listar arquivos. Use “Reconectar ou trocar conta Google” acima e permita a leitura para analisar as trilhas.</p> : <div className="flex flex-wrap gap-3"><Button type="button" disabled={reading || saving || !proposal.pendingDocuments.length} onClick={() => { void readDocuments(false); }}>{reading ? "Lendo documentos…" : `Ler trilha (${proposal.pendingDocuments.length} pendentes)`}</Button>{documents.some((d) => d.error && trailFamily(d) === proposal.trailFolder) && <Button type="button" variant="outline" disabled={reading || saving} onClick={() => { void readDocuments(true); }}>Tentar documentos com falha</Button>}{reading && <Button type="button" variant="outline" onClick={() => { stop.current = true; }}>Parar após este documento</Button>}</div>}
+        {message && <p role="status" className="break-words text-sm">{message}</p>}
+        <ul className="space-y-3">{shownDocs.map((file) => { const doc = documents.find((d) => d.drive_file_id === file.drive_file_id); return <li key={file.drive_file_id} className="break-words text-sm"><a href={file.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center text-primary underline">{trailDocumentLabel(file)} · {file.title} (nova aba)</a><p>{!doc ? "Aguardando leitura" : analysisError(doc.error) ?? `${doc.steps.length} tarefas identificadas`}</p></li>; })}</ul>
+      </div>}
+      <div className="space-y-3"><p className="text-sm">{proposal.topics.length} etapas de estudo prontas · {proposal.unresolvedTasks.length} tarefas sem correspondência segura.</p>{proposal.barrier !== null && <p role="alert" className="rounded-xl bg-amber-50 p-4 text-sm text-amber-950">A sequência automática vai até a primeira tarefa pendente. As etapas posteriores ficam preservadas, mas não serão sugeridas como se a trilha estivesse completa.</p>}<SaveButton state={state} pending={saving || reading || !canApply} label="Aplicar organização e montar meu plano" />{state.success && <Button asChild><Link href="/dashboard">Abrir meu plano de estudos</Link></Button>}</div>
+    </form>
+    {!!proposal.topics.length && <details className="border-t border-border pt-4"><summary className="min-h-11 cursor-pointer py-3 font-semibold">Conferir sequência organizada ({proposal.topics.length} etapas)</summary><ol className="mt-3 space-y-4">{proposal.topics.slice(0, 100).map((topic) => <li key={topic.key} className="rounded-xl bg-muted p-4"><h3 className="break-words font-semibold">{topic.subject} · {topic.title}</h3>{topic.trail && <p className="mt-2 whitespace-pre-line break-words text-sm">{topic.trail.title}: {topic.trail.instruction}</p>}<p className="mt-2 text-sm">{topic.kind === "questions" ? "Prática/revisão orientada" : "Estudo do material"} · {topic.trail ? "Referência encontrada na trilha" : "Ordem inferida do curso"}</p>{topic.files.map(({ file, primary }) => <a key={file.drive_file_id} href={file.url} target="_blank" rel="noopener noreferrer" className="mt-2 flex min-h-11 items-center break-all text-sm text-primary underline">{primary ? "Principal" : "Alternativa"}: {file.title}</a>)}</li>)}</ol>{proposal.topics.length > 100 && <p className="mt-4 text-sm">Prévia limitada a 100 etapas; a aplicação salva todas as etapas organizadas.</p>}</details>}
+    {!!proposal.unresolvedTasks.length && <details className="border-t border-border pt-4" open><summary className="min-h-11 cursor-pointer py-3 font-semibold">Pendências da trilha ({proposal.unresolvedTasks.length})</summary><ul className="space-y-3">{proposal.unresolvedTasks.slice(0, 50).map((item) => <li key={item.key} className="rounded-xl bg-muted p-4 text-sm"><p className="font-semibold">{trailDocumentLabel(item.document)} · {item.task.number ? `Tarefa ${item.task.number}` : "Documento"}</p><p className="mt-2 whitespace-pre-line break-words">{item.task.instruction}</p><p className="mt-2 text-muted-foreground">Confira a disciplina, o curso escolhido e a numeração da aula no acervo. Nenhuma correspondência foi inventada.</p>{item.task.number > 0 && <div className="mt-4 space-y-3">{item.task.kind === "unknown" && <label className="block">Atividade desta tarefa<select disabled={saving || reading} className="mt-2 min-h-12 w-full rounded-xl border border-border bg-background p-3" value={choices.taskKinds?.[item.key] ?? ""} onChange={(event) => { const value = event.target.value; if (value) setChoices((previous) => ({ ...previous, taskKinds: { ...previous.taskKinds, [item.key]: value as "theory" | "questions" } })); }}><option value="">Confirme a atividade</option><option value="theory">Estudar o material</option><option value="questions">Prática / revisão orientada</option></select></label>}<label className="block">Confirmar a aula correspondente<select disabled={saving || reading} value={JSON.stringify(choices.taskFiles?.[item.key] ?? [])} className="mt-2 min-h-12 w-full rounded-xl border border-border bg-background p-3" onChange={(event) => { const ids: string[] = JSON.parse(event.target.value); if (ids.length) setChoices((previous) => ({ ...previous, taskFiles: { ...previous.taskFiles, [item.key]: ids } })); }}><option value="[]">Selecione apenas se reconheceu a correspondência</option>{resolutionOptions.map((option) => <option key={option.ids[0]} value={JSON.stringify(option.ids)}>{option.label}</option>)}</select></label></div>}<a className="mt-2 inline-flex min-h-11 items-center text-primary underline" href={item.document.url} target="_blank" rel="noopener noreferrer">Conferir instrução original</a></li>)}</ul></details>}
+    {!!Object.keys(choices.taskFiles ?? {}).length && <Button variant="outline" disabled={saving || reading} onClick={() => setChoices((previous) => ({ ...previous, taskFiles: {}, taskKinds: {} }))}>Rever confirmações manuais das tarefas</Button>}
+    <details className="border-t border-border pt-4"><summary className="min-h-11 cursor-pointer py-3 font-semibold">Acervo por matéria, cursos e extras</summary><div className="mt-4 space-y-4">{proposal.courses.map((course) => <details key={course.key} className="rounded-xl border border-border p-4"><summary className="min-h-11 cursor-pointer break-words py-2 text-sm"><strong>{course.subject}</strong> · {kindLabels[course.kind]} · {course.files.length} arquivos<p className="mt-2 break-words text-muted-foreground">{course.path}</p></summary><ul className="mt-4 space-y-3">{course.files.slice(0, expanded[course.key] ? undefined : 30).map((file) => <li key={file.drive_file_id} className="break-words text-sm"><a className="inline-flex min-h-11 items-center text-primary underline" href={file.url} target="_blank" rel="noopener noreferrer">{file.title}</a><p className="text-muted-foreground">{file.folder_path}</p></li>)}</ul>{course.files.length > 30 && !expanded[course.key] && <Button className="mt-3" variant="outline" onClick={() => setExpanded((previous) => ({ ...previous, [course.key]: true }))}>Mostrar todos os nomes deste curso</Button>}</details>)}</div></details>
+    {!!proposal.unclassified.length && <details className="border-t border-border pt-4"><summary className="min-h-11 cursor-pointer py-3 font-semibold">Arquivos sem matéria identificável ({proposal.unclassified.length})</summary><p className="my-3 text-sm text-muted-foreground">Estes arquivos não entram automaticamente no plano. O cadastro manual abaixo permite tratar essas exceções.</p><ul className="space-y-3">{proposal.unclassified.slice(0, 100).map((file) => <li key={file.drive_file_id} className="break-words text-sm"><a className="text-primary underline" href={file.url} target="_blank" rel="noopener noreferrer">{file.title}</a><p>{file.folder_path}</p></li>)}</ul></details>}
+  </section>;
+}

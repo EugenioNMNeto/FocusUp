@@ -1,0 +1,36 @@
+-- Disposable/local DB only; synthetic data inside rollback.
+begin;
+insert into auth.users(id,email) values('00000000-0000-4000-8000-000000000031','auto-a@example.invalid'),('00000000-0000-4000-8000-000000000032','auto-b@example.invalid');
+insert into private.drive_connections(user_id,connection_id,google_permission_id,encrypted_refresh_token,encrypted_access_token,access_expires_at,scopes,root_folder_id,run_id,sync_status)
+values('00000000-0000-4000-8000-000000000031','10000000-0000-4000-8000-000000000031','fixture','v1.fixture','v1.fixture',now()+interval '1 hour',array['https://www.googleapis.com/auth/drive.metadata.readonly'],'fixture_root_031','20000000-0000-4000-8000-000000000031','ready');
+insert into public.drive_catalog(user_id,drive_file_id,root_folder_id,title,url,mime_type,folder_path,last_seen_run) values('00000000-0000-4000-8000-000000000031','fixture_video_031','fixture_root_031','Aula real','https://drive.google.com/open?id=fixture_video_031','video/mp4','Curso/Português','20000000-0000-4000-8000-000000000031');
+set local role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000032',true);
+select public.drive_preparation('start','70000000-0000-4000-8000-000000000032','{"root_id":"fixture_root_032"}');
+do $$ begin if (public.drive_preparation('read')->>'root_id')<>'fixture_root_032' then raise exception 'FAIL: new user without connection'; end if; begin perform * from private.drive_preparations; raise exception 'FAIL: direct private jobs'; exception when insufficient_privilege then null; end; end $$;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000031',true);
+select public.drive_preparation('start','70000000-0000-4000-8000-000000000031','{"root_id":"fixture_root_031"}');
+select public.drive_preparation('lease','70000000-0000-4000-8000-000000000031','{"lease_id":"80000000-0000-4000-8000-000000000031"}');
+do $$ begin begin perform public.drive_preparation('lease','70000000-0000-4000-8000-000000000031','{"lease_id":"80000000-0000-4000-8000-000000000032"}'); raise exception 'FAIL: concurrent workers'; exception when object_not_in_prerequisite_state then null; end; end $$;
+select public.drive_preparation('pause','70000000-0000-4000-8000-000000000031');
+do $$ begin begin perform public.drive_preparation('apply','70000000-0000-4000-8000-000000000031','{"lease_id":"80000000-0000-4000-8000-000000000031","items":[]}'); raise exception 'FAIL: paused apply'; exception when object_not_in_prerequisite_state then null; end; end $$;
+select public.drive_preparation('resume','70000000-0000-4000-8000-000000000031');
+select public.drive_preparation('start','70000000-0000-4000-8000-000000000033','{"root_id":"fixture_root_031"}');
+do $$ begin begin perform public.drive_preparation('apply','70000000-0000-4000-8000-000000000031','{"lease_id":"80000000-0000-4000-8000-000000000031","items":[]}'); raise exception 'FAIL: replaced job applied'; exception when serialization_failure then null; end; end $$;
+reset role;
+update private.drive_connections set root_folder_id='fixture_root_other',run_id='20000000-0000-4000-8000-000000000032' where user_id='00000000-0000-4000-8000-000000000031';
+set local role authenticated;
+do $$ begin begin perform public.drive_preparation('lease','70000000-0000-4000-8000-000000000033','{"lease_id":"80000000-0000-4000-8000-000000000033"}'); raise exception 'FAIL: old root restored'; exception when serialization_failure then null; end; end $$;
+reset role;
+update private.drive_connections set root_folder_id='fixture_root_031',run_id='20000000-0000-4000-8000-000000000031' where user_id='00000000-0000-4000-8000-000000000031';
+set local role authenticated;
+select public.drive_preparation('lease','70000000-0000-4000-8000-000000000033','{"lease_id":"80000000-0000-4000-8000-000000000033"}');
+select public.drive_preparation('apply','70000000-0000-4000-8000-000000000033','{"lease_id":"80000000-0000-4000-8000-000000000033","items":[{"subject_id":"40000000-0000-4000-8000-000000000031","subject_name":"Português","topic_id":"50000000-0000-4000-8000-000000000031","topic_title":"Aula real","sort_order":0,"drive_file_id":"fixture_video_031","is_primary":true,"course_kind":"regular","source_ref":{"type":"drive_auto","rootId":"fixture_root_031","active":true,"kind":"theory","trailOrder":null,"barrier":null,"instruction":null,"sourceTitle":null,"sourceUrl":null}}]}');
+do $$ begin if public.drive_preparation('read')->>'status'<>'ready' or (select count(*) from public.topics)<>1 then raise exception 'FAIL: apply and completion not atomic'; end if; end $$;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000032',true);
+do $$ begin if public.drive_preparation('read')->>'root_id'<>'fixture_root_032' then raise exception 'FAIL: another account sees job'; end if; begin perform public.drive_preparation('pause','70000000-0000-4000-8000-000000000033'); raise exception 'FAIL: another account pauses job'; exception when serialization_failure then null; end; end $$;
+set local role anon;
+do $$ begin begin perform public.drive_preparation('read'); raise exception 'FAIL: anonymous job'; exception when insufficient_privilege then null; end; end $$;
+reset role;
+rollback;
+select 'PASS: automatic preparation ownership, leases, pause and generation' as result;

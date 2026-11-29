@@ -1,0 +1,14 @@
+node_modules/
+.next/
+out/
+coverage/
+.env*
+!.env.example
+!.env.ai-importer.example
+*.tsbuildinfo
+.worktrees/
+.superpowers/
+.focusup-ai/
+next-debug.log*
+npm-debug.log*
+.vercel/
